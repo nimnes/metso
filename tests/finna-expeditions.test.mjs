@@ -23,10 +23,11 @@ for (const query of ['', 'Shackleton']) {
         branchCodes: [],
         sort: 'relevance',
       })
-      const genreQuery = withManga ? `(${expeditionClause} OR (topic_facet:"manga"))` : expeditionClause
-      assert.equal(requestUrl.searchParams.get('lookfor'), query ? `(${query}) AND ${genreQuery}` : genreQuery)
+      assert.equal(requestUrl.searchParams.get('lookfor'), query || '*')
       // Nonfiction belongs inside the expedition alternative, not a global filter.
-      assert.equal(requestUrl.searchParams.getAll('filter[]').some((filter) => filter.includes('major_genre_str_mv')), false)
+      const nonfictionFilters = requestUrl.searchParams.getAll('filter[]').filter((filter) => filter.includes('major_genre_str_mv'))
+      const manga = 'genre_facet:("Mangat") OR topic_facet:("mangat") OR '
+      assert.deepEqual(nonfictionFilters, [`(${withManga ? manga : ''}${expeditionClause})`])
     })
   }
 }

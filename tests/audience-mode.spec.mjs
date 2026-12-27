@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 
 test('mode switch changes genres and results and survives a reload', async ({ page }) => {
   await page.route('https://api.finna.fi/**', (route) => {
-    const child = new URL(route.request().url()).searchParams.get('lookfor')?.includes('merged_child_boolean:1')
+    const child = new URL(route.request().url()).searchParams.getAll('filter[]').some((filter) => filter.startsWith('(callnumber-label:("L"'))
     return route.fulfill({ json: { status: 'OK', resultCount: 1, records: [{ id: child ? 'c' : 'a', title: child ? 'Child book' : 'Adult book' }] } })
   })
   const adults = page.getByRole('button', { name: 'Adults', exact: true })
