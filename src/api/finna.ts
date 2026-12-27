@@ -1,8 +1,7 @@
 import { FEATURED_LANGUAGE_CODES, OTHER_LANGUAGE_FILTER_VALUE, TAMPERE_CITY_CODE, TAMPERE_HOLDING_LABELS } from '../data/tampereBranches'
-import { GENRE_OPTIONS } from '../data/genreOptions'
-import type { GenreFilter } from '../data/genreOptions'
+import { CHILD_BOOK_CLAUSE, getGenreOptions } from '../data/genreOptions'
 import { TOP_LOANED_BOOK_IDENTIFIER_SET } from '../data/topLoanedBooks'
-import type { Book, BookDetails, BookRating, BookSearchFilters, LibraryPresence } from '../types'
+import type { AudienceMode, Book, BookDetails, BookRating, BookSearchFilters, LibraryPresence } from '../types'
 import { removeDuplicateRussianTransliteration } from './descriptionCleanup'
 import { getRussianSearchQueryVariants, getRussianTextFallback, getRussianTitleFallback } from './russianTitleFallback'
 
@@ -10,8 +9,6 @@ const FINNA_API_BASE = 'https://api.finna.fi/v1'
 const PIKI_BASE = 'https://piki.finna.fi'
 export const FINNA_PAGE_SIZE = 20
 const STRICT_LANGUAGE_API_PAGE_SIZE = 100
-const CHILDREN_GENRE_VALUE = 'children'
-const CHILDREN_GENRE_FILTERS = getGenreFacetValues(CHILDREN_GENRE_VALUE)
 const PRIMARY_LANGUAGE_SEARCH_CACHE_LIMIT = 4
 const PRIMARY_LANGUAGE_SEARCH_CACHE_TTL_MS = 5 * 60 * 1000
 const PRIMARY_LANGUAGE_EXACT_TOTAL_SCAN_LIMIT = 2000
@@ -179,6 +176,7 @@ async function searchFinnaWithPrimaryLanguage(filters: BookSearchFilters, page: 
 
 function getPrimaryLanguageSearchCacheKey(filters: BookSearchFilters): string {
   return JSON.stringify({
+    audience: filters.audience,
     query: filters.query.trim(),
     languageCodes: [...filters.languageCodes].sort(),
     genreValues: [...filters.genreValues].sort(),
@@ -202,7 +200,7 @@ async function fetchFinnaSearch(filters: BookSearchFilters, page: number, limit:
 
 async function fetchFinnaSearchVariant(filters: BookSearchFilters, page: number, limit: number, query: string): Promise<FinnaSearchResponse> {
   const params = new URLSearchParams()
-  params.set('lookfor', buildSearchQuery(query, filters.genreValues))
+  params.set('lookfor', query || '*')
   params.set('type', 'AllFields')
   params.set('sort', sortToFinna(filters.sort))
   params.set('limit', String(limit))
@@ -224,13 +222,10 @@ async function fetchFinnaSearchVariant(filters: BookSearchFilters, page: number,
     })
   }
 
-  if (!filters.genreValues.includes(CHILDREN_GENRE_VALUE)) {
-    params.append('filter[]', '-merged_child_boolean:1')
-    params.append('filter[]', '-callnumber-first:L*')
-    CHILDREN_GENRE_FILTERS.forEach((value) => {
-      params.append('filter[]', `-genre_facet:"${value}"`)
-    })
-  }
+  // Finna rejects a long lookfor, so genre and audience clauses go in filter[].
+  params.append('filter[]', `${filters.audience === 'child' ? '' : '-'}(${CHILD_BOOK_CLAUSE})`)
+  const genreClause = buildGenreClause(filters.genreValues, filters.audience)
+  if (genreClause) params.append('filter[]', genreClause)
 
   const response = await fetch(`${FINNA_API_BASE}/search?${params.toString()}`)
   if (!response.ok) {
@@ -245,33 +240,21 @@ async function fetchFinnaSearchVariant(filters: BookSearchFilters, page: number,
   return data
 }
 
-function getGenreFilters(genreValue: string): GenreFilter[] {
-  return GENRE_OPTIONS.find((option) => option.value === genreValue)?.finnaFilters ?? []
-}
-
-function buildSearchQuery(query: string, genreValues: string[]): string {
-  const genreClauses = genreValues
-    .map((genreValue) => {
-      const option = GENRE_OPTIONS.find((option) => option.value === genreValue)
-      return option?.finnaSearchClause ?? option?.finnaFilters
-        .map((filter) => `${filter.field}:"${filter.value}"`)
-        .join(' OR ')
-    })
-    .filter(Boolean)
-    .map((clause) => `(${clause})`)
-
-  if (!genreClauses.length) return query || '*'
+function buildGenreClause(genreValues: string[], audience: AudienceMode): string {
+  const options = getGenreOptions(audience).filter((option) => genreValues.includes(option.value))
+  const valuesByField = new Map<string, Set<string>>()
+  options.filter((option) => !option.finnaSearchClause).flatMap((option) => option.finnaFilters).forEach(({ field, value }) => {
+    valuesByField.set(field, (valuesByField.get(field) ?? new Set()).add(`"${value}"`))
+  })
 
   // Keep every selected genre in one OR group, including cross-field genres.
   // Separate facet filters would intersect with this group (or each other).
-  const genreQuery = genreClauses.length === 1 ? genreClauses[0] : `(${genreClauses.join(' OR ')})`
-  return query ? `(${query}) AND ${genreQuery}` : genreQuery
-}
-
-function getGenreFacetValues(genreValue: string): string[] {
-  return getGenreFilters(genreValue)
-    .filter((filter) => filter.field === 'genre_facet')
-    .map((filter) => filter.value)
+  // Naming each field once keeps the URL short when many genres are selected.
+  const clauses = [
+    ...Array.from(valuesByField, ([field, values]) => `${field}:(${Array.from(values).join(' OR ')})`),
+    ...options.flatMap((option) => (option.finnaSearchClause ? [`(${option.finnaSearchClause})`] : [])),
+  ]
+  return clauses.length ? `(${clauses.join(' OR ')})` : ''
 }
 
 function uniqueRecordsById(records: FinnaRecord[]): FinnaRecord[] {
