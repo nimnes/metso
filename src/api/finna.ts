@@ -171,6 +171,8 @@ async function fetchFinnaSearchVariant(filters: BookSearchFilters, page: number,
   }
 
   if (!filters.genreValues.includes(CHILDREN_GENRE_VALUE)) {
+    params.append('filter[]', '-merged_child_boolean:1')
+    params.append('filter[]', '-callnumber-first:L*')
     CHILDREN_GENRE_FILTERS.forEach((value) => {
       params.append('filter[]', `-genre_facet:"${value}"`)
     })
