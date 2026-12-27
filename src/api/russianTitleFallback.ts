@@ -148,6 +148,8 @@ function transliterateWord(word: string): string {
   const commonWord = COMMON_WORDS[value]
   if (commonWord) return capitalized ? capitalizeReplacement(commonWord) : commonWord
 
+  // Older Finnish cataloguing sometimes wrote Russian -ёшка as -joska.
+  value = value.replace(/joska\b/g, 'ёшка')
   value = value.replace(/([bcdfghjklmnpqrstvwxzšžč])j([eё])/g, '$1ь$2')
   for (const [pattern, replacement] of MULTI_LETTER_REPLACEMENTS) {
     value = value.replace(pattern, replacement)
