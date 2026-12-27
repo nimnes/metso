@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
   Baby,
@@ -31,6 +31,8 @@ import { getGenreOptions } from './data/genreOptions'
 import { LANGUAGE_OPTIONS, TAMPERE_BRANCHES } from './data/tampereBranches'
 import { getStoredUiLanguage, translations, UI_LANGUAGE_STORAGE_KEY, UI_LANGUAGES } from './i18n'
 import type { UiLanguage } from './i18n'
+import { getFiltersKey, getInitialPlace, getPlaceFromUrl, getPlacePage, initialFilters, replaceListInUrl, storePlace } from './searchLocation'
+import type { SearchPlace } from './searchLocation'
 import type { AudienceMode, Book, BookDetails, BookSearchFilters, LibraryPresence, RatingSource, SearchState, SortMode } from './types'
 
 type BarcodeDetectionResult = {
@@ -50,23 +52,17 @@ type ScannerControls = {
   stop: () => void
 }
 
-const initialFilters: BookSearchFilters = {
-  audience: 'adult',
-  query: '',
-  languageCodes: [],
-  genreValues: [],
-  branchCodes: [],
-  sort: 'relevance',
-}
-
 type FilterSectionKey = 'language' | 'genre' | 'library' | 'sort'
 
 const GENERIC_SEARCH_ERROR = 'metso:search-failed'
 const GENERIC_DETAILS_ERROR = 'metso:details-failed'
-const FILTER_STORAGE_KEY = 'metso-search-filters'
 const FILTER_SECTION_STORAGE_KEY = 'metso-filter-sections'
 const WISHLIST_STORAGE_KEY = 'metso-wishlist'
 const MOBILE_FINNA_PAGE_SIZE = 10
+// A phone restores its scrolled list in requests of up to Finna's page limit.
+const MOBILE_RESTORE_REQUEST_SIZE = 100
+const MOBILE_RESTORE_LIMIT = 300
+const MOBILE_RESULTS_QUERY = '(max-width: 620px)'
 const initialFilterSections: Record<FilterSectionKey, boolean> = {
   language: true,
   genre: true,
@@ -75,9 +71,10 @@ const initialFilterSections: Record<FilterSectionKey, boolean> = {
 }
 
 function App() {
-  const [filters, setFilters] = useState<BookSearchFilters>(getStoredFilters)
+  const [initialPlace] = useState(getInitialPlace)
+  const [filters, setFilters] = useState<BookSearchFilters>(initialPlace.filters)
   const [draftQuery, setDraftQuery] = useState(filters.query)
-  const [currentPage, setCurrentPage] = useState(1)
+  const [currentPage, setCurrentPage] = useState(() => getPageForPlace(initialPlace, window.matchMedia(MOBILE_RESULTS_QUERY).matches))
   const [state, setState] = useState<SearchState>({ loading: true, enriching: 0, total: 0, books: [] })
   const [hasSearched, setHasSearched] = useState(true)
   const [selectedBook, setSelectedBook] = useState<Book | undefined>()
@@ -94,8 +91,12 @@ function App() {
   const booksRef = useRef<Book[]>([])
   const selectedBookRef = useRef<Book | undefined>(undefined)
   const preloadedDetailIdsRef = useRef<Set<string>>(new Set())
+  const placeRef = useRef<SearchPlace>(initialPlace)
+  // The place a phone still has to scroll to once its books are loaded.
+  const pendingPlaceRef = useRef<SearchPlace | undefined>(initialPlace.index > 0 ? initialPlace : undefined)
+  const loadedFiltersKeyRef = useRef<string | undefined>(undefined)
   const [openFilterSections, setOpenFilterSections] = useState<Record<FilterSectionKey, boolean>>(getStoredFilterSections)
-  const isMobileResults = useMediaQuery('(max-width: 620px)')
+  const isMobileResults = useMediaQuery(MOBILE_RESULTS_QUERY)
   const pageSize = isMobileResults ? MOBILE_FINNA_PAGE_SIZE : FINNA_PAGE_SIZE
   const t = translations[uiLanguage]
   const catalogueFilters = useMemo<BookSearchFilters>(
@@ -115,18 +116,39 @@ function App() {
     document.documentElement.lang = uiLanguage
   }, [uiLanguage])
 
+  const filtersKey = getFiltersKey(catalogueFilters)
+  const listRef = useRef({ filtersKey, isMobileResults })
+
   useEffect(() => {
-    window.localStorage.setItem(
-      FILTER_STORAGE_KEY,
-      JSON.stringify({
-        audience: filters.audience,
-        languageCodes: filters.languageCodes,
-        genreValues: filters.genreValues,
-        branchCodes: filters.branchCodes,
-        sort: filters.sort,
-      }),
-    )
-  }, [filters])
+    listRef.current = { filtersKey, isMobileResults }
+  }, [filtersKey, isMobileResults])
+
+  const savePlace = useCallback((place: SearchPlace) => {
+    placeRef.current = place
+    storePlace(place)
+    // A book's own URL stays as it is; the list URL is updated on return.
+    if (!getBookIdFromLocation()) replaceListInUrl(place)
+  }, [])
+
+  const previousPageSizeRef = useRef(pageSize)
+  useEffect(() => {
+    if (previousPageSizeRef.current === pageSize) return
+    previousPageSizeRef.current = pageSize
+    // Paged and scrolled lists count pages differently, so keep the place instead.
+    pendingPlaceRef.current = placeRef.current
+    loadedFiltersKeyRef.current = undefined
+    setCurrentPage(getPageForPlace(placeRef.current, isMobileResults))
+  }, [isMobileResults, pageSize])
+
+  useEffect(() => {
+    const isSameList = getFiltersKey(placeRef.current.filters) === filtersKey
+    if (!isSameList) pendingPlaceRef.current = undefined
+    if (isMobileResults) {
+      savePlace(isSameList ? placeRef.current : { filters: catalogueFilters, index: 0 })
+    } else {
+      savePlace({ filters: catalogueFilters, index: (currentPage - 1) * FINNA_PAGE_SIZE })
+    }
+  }, [catalogueFilters, currentPage, filtersKey, isMobileResults, savePlace, selectedBook])
 
   useEffect(() => {
     window.localStorage.setItem(FILTER_SECTION_STORAGE_KEY, JSON.stringify(openFilterSections))
@@ -143,10 +165,6 @@ function App() {
   useEffect(() => {
     selectedBookRef.current = selectedBook
   }, [selectedBook])
-
-  useEffect(() => {
-    setCurrentPage(1)
-  }, [pageSize])
 
   useEffect(() => {
     function selectBookFromLocation() {
@@ -175,9 +193,33 @@ function App() {
         })
     }
 
+    // Back and forward can lead to a list with other filters than the current one.
+    function restoreListFromLocation() {
+      if (getBookIdFromLocation()) return
+
+      const place = getPlaceFromUrl(window.location.href) ?? { filters: initialFilters, index: 0 }
+      const { filtersKey, isMobileResults } = listRef.current
+      const isSameList = getFiltersKey(place.filters) === filtersKey
+      if (isSameList && (isMobileResults || getPlacePage(place) === getPlacePage(placeRef.current))) return
+
+      placeRef.current = place
+      pendingPlaceRef.current = place
+      loadedFiltersKeyRef.current = undefined
+      setState({ loading: true, enriching: 0, total: 0, books: [] })
+      setHasSearched(true)
+      setDraftQuery(place.filters.query)
+      setCurrentPage(getPageForPlace(place, isMobileResults))
+      if (!isSameList) setFilters(place.filters)
+    }
+
+    function handlePopState() {
+      restoreListFromLocation()
+      selectBookFromLocation()
+    }
+
     selectBookFromLocation()
-    window.addEventListener('popstate', selectBookFromLocation)
-    return () => window.removeEventListener('popstate', selectBookFromLocation)
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
   }, [])
 
   useEffect(() => {
@@ -188,12 +230,17 @@ function App() {
     async function runSearch() {
       setState((current) => ({ ...current, loading: true, enriching: 0, error: undefined }))
       try {
-        const result = await searchFinna(catalogueFilters, currentPage, pageSize)
+        // A restored phone list starts further down, so it also needs the books above.
+        const isRestoring = isMobileResults && currentPage > 1 && loadedFiltersKeyRef.current !== filtersKey
+        const result = isRestoring
+          ? await searchFinnaFromStart(catalogueFilters, currentPage * pageSize)
+          : await searchFinna(catalogueFilters, currentPage, pageSize)
         if (cancelled) return
+        loadedFiltersKeyRef.current = filtersKey
         const books = result.books.map(applyCachedBookEnrichment)
         books.forEach((book) => rememberBookEnrichment(book, book.ratings?.finna ? 'finna' : undefined))
         setState((current) => {
-          const nextBooks = isMobileResults && currentPage > 1 ? uniqueBooksById([...current.books, ...books]) : books
+          const nextBooks = isMobileResults && currentPage > 1 && !isRestoring ? uniqueBooksById([...current.books, ...books]) : books
           return { loading: false, enriching: books.length, total: result.total, books: nextBooks }
         })
 
@@ -240,7 +287,7 @@ function App() {
     return () => {
       cancelled = true
     }
-  }, [catalogueFilters, currentPage, hasSearched, isMobileResults, pageSize])
+  }, [catalogueFilters, currentPage, filtersKey, hasSearched, isMobileResults, pageSize])
 
   useEffect(() => {
     if (!selectedBook) return
@@ -347,6 +394,55 @@ function App() {
     }
   }, [isMobileResults, visibleBookCount])
 
+  const hasDisplayedBooks = displayedBooks.length > 0
+  const displayedBooksRef = useRef(displayedBooks)
+  useLayoutEffect(() => {
+    displayedBooksRef.current = displayedBooks
+  }, [displayedBooks])
+
+  useLayoutEffect(() => {
+    if (state.loading || showWishlist || !displayedBooks.length) return
+
+    const place = pendingPlaceRef.current
+    pendingPlaceRef.current = undefined
+    if (!place || !isMobileResults) return
+
+    const bookIndex = displayedBooks.findIndex((book) => book.finnaId === place.bookId)
+    const index = bookIndex >= 0 ? bookIndex : Math.min(place.index, displayedBooks.length - 1)
+    if (index > 0) bookGridRef.current?.querySelectorAll('.book-card')[index]?.scrollIntoView({ block: 'start' })
+  }, [displayedBooks, isMobileResults, showWishlist, state.loading])
+
+  useEffect(() => {
+    if (!isMobileResults || showWishlist || selectedBook || state.loading || !hasDisplayedBooks) return
+
+    let timer: number | undefined
+    function saveVisiblePlace() {
+      window.clearTimeout(timer)
+      timer = undefined
+      const cards = Array.from(bookGridRef.current?.querySelectorAll('.book-card') ?? [])
+      const index = Math.max(cards.findIndex((card) => card.getBoundingClientRect().bottom > 80), 0)
+      savePlace({ filters: catalogueFilters, index, bookId: displayedBooksRef.current[index]?.finnaId })
+    }
+    function handleScroll() {
+      timer ??= window.setTimeout(saveVisiblePlace, 250)
+    }
+    // iOS may close a home screen app without warning once it is in the background.
+    function flush() {
+      if (timer !== undefined) saveVisiblePlace()
+    }
+
+    saveVisiblePlace()
+    window.addEventListener('scroll', handleScroll, { passive: true })
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', flush)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('scroll', handleScroll)
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', flush)
+    }
+  }, [catalogueFilters, hasDisplayedBooks, isMobileResults, savePlace, selectedBook, showWishlist, state.loading])
+
   useEffect(() => {
     if (showWishlist || state.loading || !visibleBooks.length) return
 
@@ -397,7 +493,8 @@ function App() {
 
     const observer = new IntersectionObserver(
       ([entry]) => {
-        if (entry.isIntersecting) setCurrentPage((page) => Math.min(page + 1, totalPages))
+        // A restored list can open below the marker, which then never scrolls into view.
+        if (entry.isIntersecting || entry.boundingClientRect.top < 0) setCurrentPage((page) => Math.min(page + 1, totalPages))
       },
       { rootMargin: '360px 0px' },
     )
@@ -406,10 +503,10 @@ function App() {
   }, [canLoadMoreOnMobile, totalPages])
 
   useEffect(() => {
-    if (!state.loading && currentPage > totalPages) {
+    if (!state.loading && !state.error && currentPage > totalPages) {
       setCurrentPage(totalPages)
     }
-  }, [currentPage, state.loading, totalPages])
+  }, [currentPage, state.error, state.loading, totalPages])
 
   function submitSearch(event: React.FormEvent) {
     event.preventDefault()
@@ -770,6 +867,25 @@ function App() {
       ) : null}
     </main>
   )
+}
+
+function getPageForPlace(place: SearchPlace, isMobileResults: boolean): number {
+  if (!isMobileResults) return getPlacePage(place)
+  return Math.floor(Math.min(place.index, MOBILE_RESTORE_LIMIT - 1) / MOBILE_FINNA_PAGE_SIZE) + 1
+}
+
+async function searchFinnaFromStart(filters: BookSearchFilters, count: number): Promise<{ total: number; books: Book[] }> {
+  if (count <= MOBILE_RESTORE_REQUEST_SIZE) return searchFinna(filters, 1, count)
+
+  let total = 0
+  const books: Book[] = []
+  for (let page = 1; books.length < count; page += 1) {
+    const result = await searchFinna(filters, page, MOBILE_RESTORE_REQUEST_SIZE)
+    total = result.total
+    books.push(...result.books)
+    if (result.books.length < MOBILE_RESTORE_REQUEST_SIZE) break
+  }
+  return { total, books: uniqueBooksById(books).slice(0, count) }
 }
 
 function useMediaQuery(query: string): boolean {
@@ -1825,38 +1941,6 @@ function translateError(error: string, uiLanguage: UiLanguage): string {
   return error
 }
 
-function getStoredFilters(): BookSearchFilters {
-  if (typeof window === 'undefined') return initialFilters
-
-  try {
-    const stored = window.localStorage.getItem(FILTER_STORAGE_KEY)
-    if (!stored) return initialFilters
-
-    return normalizeStoredFilters(JSON.parse(stored))
-  } catch {
-    return initialFilters
-  }
-}
-
-function normalizeStoredFilters(value: unknown): BookSearchFilters {
-  if (!value || typeof value !== 'object') return initialFilters
-
-  const stored = value as Partial<BookSearchFilters>
-  const allowedLanguages = new Set(LANGUAGE_OPTIONS.map((option) => option.value).filter(Boolean))
-  const audience: AudienceMode = stored.audience === 'child' ? 'child' : 'adult'
-  const allowedGenres = new Set(getGenreOptions(audience).map((option) => option.value))
-  const allowedBranches = new Set(TAMPERE_BRANCHES.map((branch) => branch.code))
-
-  return {
-    audience,
-    query: initialFilters.query,
-    languageCodes: normalizeStoredStringList(stored.languageCodes, allowedLanguages),
-    genreValues: normalizeStoredStringList(stored.genreValues, allowedGenres),
-    branchCodes: normalizeStoredStringList(stored.branchCodes, allowedBranches),
-    sort: normalizeStoredSort(stored.sort),
-  }
-}
-
 function getStoredFilterSections(): Record<FilterSectionKey, boolean> {
   if (typeof window === 'undefined') return initialFilterSections
 
@@ -1881,15 +1965,6 @@ function normalizeStoredFilterSections(value: unknown): Record<FilterSectionKey,
     library: typeof stored.library === 'boolean' ? stored.library : initialFilterSections.library,
     sort: typeof stored.sort === 'boolean' ? stored.sort : initialFilterSections.sort,
   }
-}
-
-function normalizeStoredStringList(value: unknown, allowedValues: Set<string>): string[] {
-  if (!Array.isArray(value)) return []
-  return unique(value.filter((item): item is string => typeof item === 'string' && allowedValues.has(item)))
-}
-
-function normalizeStoredSort(value: unknown): SortMode {
-  return value === 'newest' || value === 'oldest' || value === 'title' || value === 'rating' || value === 'relevance' ? value : initialFilters.sort
 }
 
 function getStoredWishlist(): Book[] {

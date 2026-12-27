@@ -10,6 +10,7 @@ The goal is simple: make it easier to discover interesting books in nearby Tampe
 - Switch between Adults mode (the default, without children's books) and Children mode (children's books only).
 - Filter results by language, genre, and library branch.
 - Sort results by relevance, title, year, or public rating.
+- Reopen the app where it was left: the search, filters and page are kept in the URL and on the device.
 - Browse paginated book results with covers, authors, publication years, ratings, and Tampere library presence.
 - Open a book details view with description, publication metadata, subjects, ISBN, and Tampere libraries.
 - Open public rating/review pages from supported rating badges.
