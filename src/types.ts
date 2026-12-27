@@ -53,7 +53,10 @@ export type BookDetails = Book & {
   catalogueLibraries: LibraryPresence[]
 }
 
+export type AudienceMode = 'adult' | 'child'
+
 export type BookSearchFilters = {
+  audience: AudienceMode
   query: string
   languageCodes: string[]
   genreValues: string[]

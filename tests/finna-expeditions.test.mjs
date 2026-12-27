@@ -16,6 +16,7 @@ for (const query of ['', 'Shackleton']) {
         return Response.json({ status: 'OK', resultCount: 0, records: [] })
       }
       await searchFinna({
+        audience: 'adult',
         query,
         languageCodes: [],
         genreValues: withManga ? ['expeditions-exploration', 'manga'] : ['expeditions-exploration'],

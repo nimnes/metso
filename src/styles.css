@@ -103,6 +103,40 @@ button {
   gap: 12px;
 }
 
+.audience-switch {
+  display: inline-flex;
+  min-height: 34px;
+  padding: 2px;
+  gap: 2px;
+  background: #f5f1e8;
+  border: 1px solid #d7d1c8;
+  border-radius: 8px;
+}
+
+.audience-switch button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  color: #4d5658;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  font-size: 0.88rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.audience-switch button[aria-pressed='true'] {
+  color: #fff;
+  background: #12664f;
+}
+
+.audience-switch button:focus-visible {
+  outline: 2px solid #12664f;
+  outline-offset: 2px;
+}
+
 .wishlist-toggle {
   display: inline-flex;
   align-items: center;
@@ -1613,6 +1647,22 @@ a.rating:hover strong {
   .top-row {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  .top-actions {
+    width: 100%;
+  }
+
+  .audience-switch {
+    margin-right: auto;
+  }
+
+  .audience-switch button {
+    padding: 0 8px;
+  }
+
+  .audience-switch svg {
+    display: none;
   }
 
   .ui-language {

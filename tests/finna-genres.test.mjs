@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 import { searchFinna } from '../src/api/finna.ts'
+import { getGenreOptions } from '../src/data/genreOptions.ts'
 
 const originalFetch = globalThis.fetch
 afterEach(() => { globalThis.fetch = originalFetch })
 
-function filters(genreValues) {
+function filters(genreValues, audience = 'adult') {
   return {
+    audience,
     query: '',
     languageCodes: [],
     genreValues,
@@ -30,24 +32,50 @@ test('multiple genres are alternatives, including cross-field genres', async () 
   )
 })
 
-test('Children includes early-youth and Swedish PIKI facets', async () => {
-  let requestUrl
+const childClause = '(merged_child_boolean:1 OR callnumber-first:L* OR genre_facet:"Lastenkirjallisuus" OR genre_facet:"Kuvakirjat" OR genre_facet:"Paksulehtiset kirjat" OR genre_facet:"Varhaisnuorten kirjat" OR genre_facet:"Barnlitteratur" OR genre_facet:"Bilderböcker")'
+
+test('child mode requires a child marker with and without a query or genre', async () => {
+  const urls = []
   globalThis.fetch = async (request) => {
-    requestUrl = new URL(request)
+    urls.push(new URL(request))
     return Response.json({ status: 'OK', resultCount: 0, records: [] })
   }
 
-  await searchFinna(filters(['children']))
+  await searchFinna(filters([], 'child'))
+  await searchFinna({ ...filters([], 'child'), query: 'Muumi' })
+  await searchFinna({ ...filters(['board-books'], 'child'), query: 'Muumi' })
 
-  const query = requestUrl.searchParams.get('lookfor')
-  for (const facet of ['Varhaisnuorten kirjat', 'Barnlitteratur', 'Bilderböcker']) {
-    assert.ok(query.includes(`genre_facet:"${facet}"`))
+  assert.deepEqual(urls.map((url) => url.searchParams.get('lookfor')), [
+    childClause,
+    `(Muumi) AND ${childClause}`,
+    `(Muumi) AND ${childClause} AND (genre_facet:"Paksulehtiset kirjat")`,
+  ])
+  for (const url of urls) {
+    assert.equal(url.searchParams.getAll('filter[]').some((filter) => filter.startsWith('-')), false)
   }
-  assert.equal(requestUrl.searchParams.getAll('filter[]').some((filter) => filter.startsWith('-genre_facet:')), false)
-  assert.equal(requestUrl.searchParams.getAll('filter[]').includes('-merged_child_boolean:1'), false)
 })
 
-test('default searches exclude all child markers unless Children is selected', async () => {
+test('adult genres leave out children and every genre value is unique within its mode', () => {
+  assert.equal(getGenreOptions('adult').some((option) => ['children', 'picture-books', 'board-books'].includes(option.value)), false)
+  for (const audience of ['adult', 'child']) {
+    const values = getGenreOptions(audience).map((option) => option.value)
+    assert.equal(new Set(values).size, values.length)
+  }
+})
+
+test('cached language results are not shared between modes', async () => {
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls += 1
+    return Response.json({ status: 'OK', resultCount: 1, records: [{ id: `book-${calls}`, languages: ['eng'] }] })
+  }
+  const search = (audience) => searchFinna({ ...filters([], audience), query: 'modes', languageCodes: ['eng'] })
+
+  assert.equal((await search('adult')).books[0].id, 'book-1')
+  assert.equal((await search('child')).books[0].id, 'book-2')
+})
+
+test('default searches exclude all child markers', async () => {
   let requestUrl
   globalThis.fetch = async (request) => {
     requestUrl = new URL(request)

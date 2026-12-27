@@ -7,6 +7,7 @@ afterEach(() => { globalThis.fetch = originalFetch })
 
 function cyberpunkFilters(query = '') {
   return {
+    audience: 'adult',
     query,
     languageCodes: [],
     genreValues: ['cyberpunk'],

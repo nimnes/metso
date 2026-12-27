@@ -1,6 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
+  Baby,
   Barcode,
   BookOpen,
   Bookmark,
@@ -14,6 +15,7 @@ import {
   Search,
   Share2,
   SlidersHorizontal,
+  UserRound,
   X,
 } from 'lucide-react'
 import { applyCachedBookEnrichment, hasCheckedRatingSource, rememberBookEnrichment } from './api/bookEnrichmentCache'
@@ -25,11 +27,11 @@ import { enrichBookWithMostRecommended } from './api/mostRecommendedBooks'
 import { enrichBookWithOpenLibrary, getOpenLibraryDescription } from './api/openLibrary'
 import { getPikiDescription } from './api/pikiDescription'
 import { getBookShareData } from './bookShare'
-import { GENRE_OPTIONS } from './data/genreOptions'
+import { getGenreOptions } from './data/genreOptions'
 import { LANGUAGE_OPTIONS, TAMPERE_BRANCHES } from './data/tampereBranches'
 import { getStoredUiLanguage, translations, UI_LANGUAGE_STORAGE_KEY, UI_LANGUAGES } from './i18n'
 import type { UiLanguage } from './i18n'
-import type { Book, BookDetails, BookSearchFilters, LibraryPresence, RatingSource, SearchState, SortMode } from './types'
+import type { AudienceMode, Book, BookDetails, BookSearchFilters, LibraryPresence, RatingSource, SearchState, SortMode } from './types'
 
 type BarcodeDetectionResult = {
   rawValue?: string
@@ -49,6 +51,7 @@ type ScannerControls = {
 }
 
 const initialFilters: BookSearchFilters = {
+  audience: 'adult',
   query: '',
   languageCodes: [],
   genreValues: [],
@@ -97,13 +100,14 @@ function App() {
   const t = translations[uiLanguage]
   const catalogueFilters = useMemo<BookSearchFilters>(
     () => ({
+      audience: filters.audience,
       query: filters.query,
       languageCodes: filters.languageCodes,
       genreValues: filters.genreValues,
       branchCodes: filters.branchCodes,
       sort: filters.sort,
     }),
-    [filters.branchCodes, filters.genreValues, filters.languageCodes, filters.query, filters.sort],
+    [filters.audience, filters.branchCodes, filters.genreValues, filters.languageCodes, filters.query, filters.sort],
   )
 
   useEffect(() => {
@@ -115,6 +119,7 @@ function App() {
     window.localStorage.setItem(
       FILTER_STORAGE_KEY,
       JSON.stringify({
+        audience: filters.audience,
         languageCodes: filters.languageCodes,
         genreValues: filters.genreValues,
         branchCodes: filters.branchCodes,
@@ -433,6 +438,22 @@ function App() {
     })
   }
 
+  function changeAudience(audience: AudienceMode) {
+    setShowWishlist(false)
+    if (audience === filters.audience) return
+
+    const availableGenres = new Set(getGenreOptions(audience).map((option) => option.value))
+    setHasSearched(true)
+    setCurrentPage(1)
+    // Clear the list so books from the other mode are never shown while loading.
+    setState({ loading: true, enriching: 0, total: 0, books: [] })
+    setFilters((current) => ({
+      ...current,
+      audience,
+      genreValues: current.genreValues.filter((value) => availableGenres.has(value)),
+    }))
+  }
+
   function toggleFilterSection(section: FilterSectionKey) {
     setOpenFilterSections((current) => ({ ...current, [section]: !current[section] }))
   }
@@ -510,7 +531,7 @@ function App() {
     value: option.value,
     label: getBookLanguageLabel(option.value, uiLanguage),
   }))
-  const genreOptions = GENRE_OPTIONS.map((option) => ({
+  const genreOptions = getGenreOptions(filters.audience).map((option) => ({
     value: option.value,
     label: option.labels[uiLanguage],
   }))
@@ -529,7 +550,7 @@ function App() {
 
   function resetFilters() {
     setCurrentPage(1)
-    setFilters((current) => ({ ...initialFilters, query: current.query }))
+    setFilters((current) => ({ ...initialFilters, audience: current.audience, query: current.query }))
   }
 
   return (
@@ -546,6 +567,16 @@ function App() {
           </div>
 
           <div className="top-actions">
+            <div className="audience-switch" role="group" aria-label={t.audienceLabel}>
+              <button type="button" aria-pressed={filters.audience === 'adult'} onClick={() => changeAudience('adult')}>
+                <UserRound size={16} aria-hidden="true" />
+                {t.audienceAdult}
+              </button>
+              <button type="button" aria-pressed={filters.audience === 'child'} onClick={() => changeAudience('child')}>
+                <Baby size={16} aria-hidden="true" />
+                {t.audienceChild}
+              </button>
+            </div>
             <button className="wishlist-toggle" type="button" aria-label={t.wishlist} aria-pressed={showWishlist} title={t.wishlist} onClick={() => setShowWishlist((current) => !current)}>
               <Bookmark size={18} aria-hidden="true" fill={showWishlist ? 'currentColor' : 'none'} />
               <strong>{wishlistBooks.length}</strong>
@@ -1812,10 +1843,12 @@ function normalizeStoredFilters(value: unknown): BookSearchFilters {
 
   const stored = value as Partial<BookSearchFilters>
   const allowedLanguages = new Set(LANGUAGE_OPTIONS.map((option) => option.value).filter(Boolean))
-  const allowedGenres = new Set(GENRE_OPTIONS.map((option) => option.value))
+  const audience: AudienceMode = stored.audience === 'child' ? 'child' : 'adult'
+  const allowedGenres = new Set(getGenreOptions(audience).map((option) => option.value))
   const allowedBranches = new Set(TAMPERE_BRANCHES.map((branch) => branch.code))
 
   return {
+    audience,
     query: initialFilters.query,
     languageCodes: normalizeStoredStringList(stored.languageCodes, allowedLanguages),
     genreValues: normalizeStoredStringList(stored.genreValues, allowedGenres),

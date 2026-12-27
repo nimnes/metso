@@ -7,6 +7,7 @@ The goal is simple: make it easier to discover interesting books in nearby Tampe
 ## What It Does
 
 - Search the Tampere PIKI catalogue by title, author, subject, or ISBN.
+- Switch between Adults mode (the default, without children's books) and Children mode (children's books only).
 - Filter results by language, genre, and library branch.
 - Sort results by relevance, title, year, or public rating.
 - Browse paginated book results with covers, authors, publication years, ratings, and Tampere library presence.
