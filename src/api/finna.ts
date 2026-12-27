@@ -12,6 +12,18 @@ export const FINNA_PAGE_SIZE = 20
 const STRICT_LANGUAGE_API_PAGE_SIZE = 100
 const CHILDREN_GENRE_VALUE = 'children'
 const CHILDREN_GENRE_FILTERS = getGenreFacetValues(CHILDREN_GENRE_VALUE)
+const PRIMARY_LANGUAGE_SEARCH_CACHE_LIMIT = 4
+const PRIMARY_LANGUAGE_SEARCH_CACHE_TTL_MS = 5 * 60 * 1000
+const PRIMARY_LANGUAGE_EXACT_TOTAL_SCAN_LIMIT = 2000
+
+type PrimaryLanguageSearchCacheEntry = {
+  complete: boolean
+  expiresAt: number
+  total: number
+  records: FinnaRecord[]
+}
+
+const primaryLanguageSearchCache = new Map<string, PrimaryLanguageSearchCacheEntry>()
 
 type FinnaTranslatedField = {
   value: string
@@ -108,29 +120,71 @@ export async function searchFinna(filters: BookSearchFilters, page = 1, pageSize
 async function searchFinnaWithPrimaryLanguage(filters: BookSearchFilters, page: number, pageSize: number): Promise<{ total: number; books: Book[] }> {
   const targetStart = (page - 1) * pageSize
   const targetEnd = targetStart + pageSize
-  const matches: FinnaRecord[] = []
-  let scanned = 0
-  let rawTotal = 0
-  let apiPage = 1
+  const cacheKey = getPrimaryLanguageSearchCacheKey(filters)
+  const cached = primaryLanguageSearchCache.get(cacheKey)
+  if (cached && cached.expiresAt > Date.now() && (cached.complete || cached.records.length >= targetEnd)) {
+    primaryLanguageSearchCache.delete(cacheKey)
+    primaryLanguageSearchCache.set(cacheKey, cached)
+    return {
+      total: cached.total,
+      books: cached.records.slice(targetStart, targetEnd).map(normalizeFinnaBook),
+    }
+  }
+  if (cached) primaryLanguageSearchCache.delete(cacheKey)
 
-  while (matches.length < targetEnd && (apiPage === 1 || scanned < rawTotal)) {
-    const data = await fetchFinnaSearch(filters, apiPage, STRICT_LANGUAGE_API_PAGE_SIZE)
-    const records = data.records ?? []
-    rawTotal = data.resultCount ?? rawTotal
-    scanned += records.length
-    matches.push(...records.filter((record) => matchesPrimaryLanguage(record, filters.languageCodes)))
+  const firstPage = await fetchFinnaSearch(filters, 1, STRICT_LANGUAGE_API_PAGE_SIZE)
+  const rawTotal = firstPage.resultCount ?? 0
+  const pageCount = Math.max(1, Math.ceil(rawTotal / STRICT_LANGUAGE_API_PAGE_SIZE))
+  const matchedRecords = new Map<string, FinnaRecord>()
 
-    if (records.length < STRICT_LANGUAGE_API_PAGE_SIZE || scanned >= rawTotal) break
-    apiPage += 1
+  function collectPrimaryLanguageMatches(records: FinnaRecord[]) {
+    records
+      .filter((record) => matchesPrimaryLanguage(record, filters.languageCodes))
+      .forEach((record) => matchedRecords.set(record.id, record))
   }
 
+  collectPrimaryLanguageMatches(firstPage.records ?? [])
+
+  const pagesPerBatch = 4
+  const canCountAllMatches = rawTotal <= PRIMARY_LANGUAGE_EXACT_TOTAL_SCAN_LIMIT
+  let scannedThroughPage = 1
+  for (let firstPageInBatch = 2; firstPageInBatch <= pageCount && (canCountAllMatches || matchedRecords.size < targetEnd); firstPageInBatch += pagesPerBatch) {
+    const batchPages = Array.from(
+      { length: Math.min(pagesPerBatch, pageCount - firstPageInBatch + 1) },
+      (_, index) => firstPageInBatch + index,
+    )
+    const batchResults = await Promise.all(
+      batchPages.map((apiPage) => fetchFinnaSearch(filters, apiPage, STRICT_LANGUAGE_API_PAGE_SIZE)),
+    )
+    batchResults.forEach((data) => collectPrimaryLanguageMatches(data.records ?? []))
+    scannedThroughPage = batchPages.at(-1) ?? scannedThroughPage
+  }
+
+  const matches = Array.from(matchedRecords.values())
+  const complete = scannedThroughPage >= pageCount
+  const total = complete ? matches.length : rawTotal
+  primaryLanguageSearchCache.set(cacheKey, { complete, expiresAt: Date.now() + PRIMARY_LANGUAGE_SEARCH_CACHE_TTL_MS, total, records: matches })
+  while (primaryLanguageSearchCache.size > PRIMARY_LANGUAGE_SEARCH_CACHE_LIMIT) {
+    const oldestCacheKey = primaryLanguageSearchCache.keys().next().value
+    if (oldestCacheKey === undefined) break
+    primaryLanguageSearchCache.delete(oldestCacheKey)
+  }
   const pageRecords = matches.slice(targetStart, targetEnd)
-  const total = scanned >= rawTotal ? matches.length : rawTotal
 
   return {
     total,
     books: pageRecords.map(normalizeFinnaBook),
   }
+}
+
+function getPrimaryLanguageSearchCacheKey(filters: BookSearchFilters): string {
+  return JSON.stringify({
+    query: filters.query.trim(),
+    languageCodes: [...filters.languageCodes].sort(),
+    genreValues: [...filters.genreValues].sort(),
+    branchCodes: [...filters.branchCodes].sort(),
+    sort: filters.sort,
+  })
 }
 
 async function fetchFinnaSearch(filters: BookSearchFilters, page: number, limit: number): Promise<FinnaSearchResponse> {

@@ -62,7 +62,7 @@ test('genres using different facet fields are also alternatives', async () => {
     return Response.json({ status: 'OK', resultCount: 100, records: [] })
   }
   await searchFinna({ ...cyberpunkFilters(), genreValues: ['science-fiction', 'art', 'nonfiction'], languageCodes: ['eng'], branchCodes: ['holdings:1 001 piki'] })
-  assert.equal(requestUrl.searchParams.get('lookfor'), '((genre_facet:"Tieteiskirjallisuus" OR genre_facet:"Science fiction") OR (topic_facet:"taide" OR topic_facet:"taiteilijat" OR topic_facet:"kuvataide") OR (major_genre_str_mv:"nonfiction"))')
+  assert.equal(requestUrl.searchParams.get('lookfor'), '((genre_facet:"Tieteiskirjallisuus" OR genre_facet:"Science fiction") OR (topic_facet:"taide" OR topic_facet:"taiteilijat" OR topic_facet:"kuvataide" OR topic_facet:"maalaustaide" OR topic_facet:"taidemaalarit" OR topic_facet:"kuvataiteilijat" OR topic_facet:"kuvateokset" OR topic_facet:"kuvanveisto" OR topic_facet:"kuvanveistäjät" OR topic_facet:"valokuvataide" OR topic_facet:"taidehistoria" OR topic_facet:"taideteollisuus" OR topic_facet:"taidekasvatus") OR (major_genre_str_mv:"nonfiction"))')
   const filters = requestUrl.searchParams.getAll('filter[]')
   assert.ok(filters.includes('~language:"eng"'))
   assert.ok(filters.includes('~holdings_txtP_mv:"1 001 piki"'))
