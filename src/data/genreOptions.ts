@@ -54,12 +54,18 @@ const CHILD_BOOK_GENRES = [
   'Kuvaromaanit',
   'Saturomaanit',
   'Satukuunnelmat',
+  // Teen books belong to Children mode too.
+  'Nuortenkirjallisuus',
+  'Nuorten aikuisten kirjat',
+  'Nuortensarjakuvat',
+  'Ungdomslitteratur',
 ]
 
 export const CHILD_BOOK_CLAUSE = [
   // Children's shelves: L, fairy tales (85.1) and picture books (85.2).
   'callnumber-label:("L" OR "85.1" OR "85.2")',
   `genre_facet:(${CHILD_BOOK_GENRES.map((value) => `"${value}"`).join(' OR ')})`,
+  'topic_facet:"nuorten aikuisten kirjat"',
   // These terms also describe language readers and studies, so they count only on fiction shelves.
   '(callnumber-first:84* AND (genre_facet:"Helppolukuiset kirjat" OR topic_facet:("helppolukuiset kirjat" OR "tyttökirjat" OR "poikakirjat" OR "hevoskirjat" OR "koululaisromaanit")))',
 ].join(' OR ')
@@ -151,17 +157,6 @@ const ADULT_GENRE_OPTIONS: GenreOption[] = [
       genre('Romaanit'),
       genre('Skönlitteratur'),
       genre('Romaner'),
-    ],
-  },
-  {
-    value: 'young-adult',
-    labels: { en: 'Young Adult', ru: 'Подростковые книги' },
-    finnaFilters: [
-      genre('Nuortenkirjallisuus'),
-      genre('Nuorten aikuisten kirjat'),
-      genre('Ungdomslitteratur'),
-      genre('Nuortensarjakuvat'),
-      topic('nuorten aikuisten kirjat'),
     ],
   },
   {
@@ -773,6 +768,17 @@ const CHILD_GENRE_OPTIONS: GenreOption[] = [
       topic('tyttökirjat'),
       topic('poikakirjat'),
       topic('hevoskirjat'),
+    ],
+  },
+  {
+    value: 'young-adult',
+    labels: { en: 'Young Adult', ru: 'Подростковые книги' },
+    finnaFilters: [
+      genre('Nuortenkirjallisuus'),
+      genre('Nuorten aikuisten kirjat'),
+      genre('Ungdomslitteratur'),
+      genre('Nuortensarjakuvat'),
+      topic('nuorten aikuisten kirjat'),
     ],
   },
   {

@@ -55,14 +55,14 @@ test('child mode requires exactly the markers that adult mode excludes', async (
 })
 
 test('child markers cover shelves and genres but not merged records', () => {
-  for (const marker of ['"L"', '"85.1"', '"85.2"', '"Lastenkirjallisuus"', '"Kuvakirjat"', '"Varhaisnuorten kirjat"']) {
+  for (const marker of ['"L"', '"85.1"', '"85.2"', '"Lastenkirjallisuus"', '"Kuvakirjat"', '"Varhaisnuorten kirjat"', '"Nuortenkirjallisuus"', '"Nuorten aikuisten kirjat"']) {
     assert.ok(CHILD_BOOK_CLAUSE.includes(marker))
   }
   assert.equal(CHILD_BOOK_CLAUSE.includes('merged_child_boolean'), false)
 })
 
-test('adult genres leave out children and every genre value is unique within its mode', () => {
-  assert.equal(getGenreOptions('adult').some((option) => ['children', 'picture-books', 'board-books'].includes(option.value)), false)
+test('adult genres leave out children and teens and every genre value is unique within its mode', () => {
+  assert.equal(getGenreOptions('adult').some((option) => ['children', 'picture-books', 'board-books', 'young-adult'].includes(option.value)), false)
   for (const audience of ['adult', 'child']) {
     const values = getGenreOptions(audience).map((option) => option.value)
     assert.equal(new Set(values).size, values.length)
