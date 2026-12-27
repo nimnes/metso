@@ -170,7 +170,7 @@ async function fetchFinnaSearchVariant(filters: BookSearchFilters, page: number,
     })
   }
 
-  if (filters.genreValues.length > 0 && !filters.genreValues.includes(CHILDREN_GENRE_VALUE)) {
+  if (!filters.genreValues.includes(CHILDREN_GENRE_VALUE)) {
     CHILDREN_GENRE_FILTERS.forEach((value) => {
       params.append('filter[]', `-genre_facet:"${value}"`)
     })
