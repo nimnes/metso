@@ -8,6 +8,8 @@ import { getRussianSearchQueryVariants, getRussianTextFallback, getRussianTitleF
 const FINNA_API_BASE = 'https://api.finna.fi/v1'
 const PIKI_BASE = 'https://piki.finna.fi'
 export const FINNA_PAGE_SIZE = 20
+// A phone can lose its connection without the request ever failing.
+const SEARCH_TIMEOUT_MS = 20_000
 const STRICT_LANGUAGE_API_PAGE_SIZE = 100
 const PRIMARY_LANGUAGE_SEARCH_CACHE_LIMIT = 4
 const PRIMARY_LANGUAGE_SEARCH_CACHE_TTL_MS = 5 * 60 * 1000
@@ -227,7 +229,7 @@ async function fetchFinnaSearchVariant(filters: BookSearchFilters, page: number,
   const genreClause = buildGenreClause(filters.genreValues, filters.audience)
   if (genreClause) params.append('filter[]', genreClause)
 
-  const response = await fetch(`${FINNA_API_BASE}/search?${params.toString()}`)
+  const response = await fetch(`${FINNA_API_BASE}/search?${params.toString()}`, { signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS) })
   if (!response.ok) {
     throw new Error(`Finna request failed with ${response.status}`)
   }
