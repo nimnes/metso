@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
   Baby,
@@ -62,6 +62,8 @@ const MOBILE_FINNA_PAGE_SIZE = 10
 // A phone restores its scrolled list in requests of up to Finna's page limit.
 const MOBILE_RESTORE_REQUEST_SIZE = 100
 const MOBILE_RESTORE_LIMIT = 300
+// How far before the end of the list a phone starts loading more, about six books.
+const MOBILE_LOAD_MORE_MARGIN = '3000px 0px'
 const MOBILE_RESULTS_QUERY = '(max-width: 620px)'
 const initialFilterSections: Record<FilterSectionKey, boolean> = {
   language: true,
@@ -76,6 +78,7 @@ function App() {
   const [draftQuery, setDraftQuery] = useState(filters.query)
   const [currentPage, setCurrentPage] = useState(() => getPageForPlace(initialPlace, window.matchMedia(MOBILE_RESULTS_QUERY).matches))
   const [state, setState] = useState<SearchState>({ loading: true, enriching: 0, total: 0, books: [] })
+  const [searchAttempt, setSearchAttempt] = useState(0)
   const [hasSearched, setHasSearched] = useState(true)
   const [selectedBook, setSelectedBook] = useState<Book | undefined>()
   const [detailState, setDetailState] = useState<{ loading: boolean; error?: string; details?: BookDetails }>({ loading: false })
@@ -229,9 +232,11 @@ function App() {
 
     async function runSearch() {
       setState((current) => ({ ...current, loading: true, enriching: 0, error: undefined }))
+      const isLongerList = isMobileResults && currentPage > 1
+      // A restored phone list starts further down, so it also needs the books above.
+      const isRestoring = isLongerList && loadedFiltersKeyRef.current !== filtersKey
+      const isLoadingMore = isLongerList && !isRestoring
       try {
-        // A restored phone list starts further down, so it also needs the books above.
-        const isRestoring = isMobileResults && currentPage > 1 && loadedFiltersKeyRef.current !== filtersKey
         const result = isRestoring
           ? await searchFinnaFromStart(catalogueFilters, currentPage * pageSize)
           : await searchFinna(catalogueFilters, currentPage, pageSize)
@@ -240,7 +245,7 @@ function App() {
         const books = result.books.map(applyCachedBookEnrichment)
         books.forEach((book) => rememberBookEnrichment(book, book.ratings?.finna ? 'finna' : undefined))
         setState((current) => {
-          const nextBooks = isMobileResults && currentPage > 1 && !isRestoring ? uniqueBooksById([...current.books, ...books]) : books
+          const nextBooks = isLoadingMore ? uniqueBooksById([...current.books, ...books]) : books
           return { loading: false, enriching: books.length, total: result.total, books: nextBooks }
         })
 
@@ -272,13 +277,15 @@ function App() {
         })
       } catch (error) {
         if (!cancelled) {
-          setState({
+          const message = error instanceof Error && error.name !== 'TimeoutError' ? error.message : GENERIC_SEARCH_ERROR
+          setState((current) => ({
             loading: false,
             enriching: 0,
-            total: 0,
-            books: [],
-            error: error instanceof Error ? error.message : GENERIC_SEARCH_ERROR,
-          })
+            // Books that are already in a phone's list stay there when the next ones fail.
+            total: isLoadingMore ? current.total : 0,
+            books: isLoadingMore ? current.books : [],
+            error: message,
+          }))
         }
       }
     }
@@ -287,7 +294,7 @@ function App() {
     return () => {
       cancelled = true
     }
-  }, [catalogueFilters, currentPage, filtersKey, hasSearched, isMobileResults, pageSize])
+  }, [catalogueFilters, currentPage, filtersKey, hasSearched, isMobileResults, pageSize, searchAttempt])
 
   useEffect(() => {
     if (!selectedBook) return
@@ -366,7 +373,7 @@ function App() {
   const totalPages = Math.max(Math.ceil(state.total / pageSize), 1)
   const loadingMoreOnMobile = isMobileResults && currentPage > 1 && state.loading
   const canLoadMoreOnMobile = isMobileResults && hasSearched && !showWishlist && !state.error && !state.loading && currentPage < totalPages
-  const mobileLoadMoreIndex = canLoadMoreOnMobile && visibleBooks.length > pageSize ? Math.max(visibleBooks.length - pageSize, 0) : -1
+  const loadMoreFailed = Boolean(state.error) && state.books.length > 0
 
   useEffect(() => {
     if (!isMobileResults) {
@@ -481,6 +488,10 @@ function App() {
     resultsTopRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
   }, [])
 
+  const retrySearch = useCallback(() => {
+    setSearchAttempt((attempt) => attempt + 1)
+  }, [])
+
   const scrollToPageTop = useCallback(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }, [])
@@ -493,14 +504,15 @@ function App() {
 
     const observer = new IntersectionObserver(
       ([entry]) => {
-        // A restored list can open below the marker, which then never scrolls into view.
-        if (entry.isIntersecting || entry.boundingClientRect.top < 0) setCurrentPage((page) => Math.min(page + 1, totalPages))
+        if (entry.isIntersecting) setCurrentPage((page) => Math.min(page + 1, totalPages))
       },
-      { rootMargin: '360px 0px' },
+      { rootMargin: MOBILE_LOAD_MORE_MARGIN },
     )
     observer.observe(marker)
     return () => observer.disconnect()
-  }, [canLoadMoreOnMobile, totalPages])
+    // Cached books arrive without a loading state, and an observer only reports changes,
+    // so a new one has to check again whenever the list grows.
+  }, [canLoadMoreOnMobile, totalPages, visibleBookCount])
 
   useEffect(() => {
     if (!state.loading && !state.error && currentPage > totalPages) {
@@ -797,25 +809,24 @@ function App() {
             </section>
           ) : null}
 
-          {!showWishlist && state.error ? (
+          {!showWishlist && state.error && !loadMoreFailed ? (
             <div className="notice">
-              {t.searchErrorPrefix} {translateError(state.error, uiLanguage)}
+              <span>{t.searchErrorPrefix} {translateError(state.error, uiLanguage)}</span>
+              <button className="retry-button" type="button" onClick={retrySearch}>{t.tryAgain}</button>
             </div>
           ) : null}
 
           <section className="book-grid" ref={bookGridRef}>
-            {visibleBooks.map((book, index) => (
-              <Fragment key={book.id}>
-                {index === mobileLoadMoreIndex ? <div className="mobile-load-more" ref={mobileLoadMoreRef} aria-hidden="true" /> : null}
-                <BookCard
-                  book={book}
-                  isWishlisted={wishlistIds.has(book.finnaId)}
-                  onSelect={selectBook}
-                  onSearchSeries={searchSeries}
-                  onToggleWishlist={toggleWishlist}
-                  uiLanguage={uiLanguage}
-                />
-              </Fragment>
+            {visibleBooks.map((book) => (
+              <BookCard
+                key={book.id}
+                book={book}
+                isWishlisted={wishlistIds.has(book.finnaId)}
+                onSelect={selectBook}
+                onSearchSeries={searchSeries}
+                onToggleWishlist={toggleWishlist}
+                uiLanguage={uiLanguage}
+              />
             ))}
           </section>
 
@@ -829,11 +840,16 @@ function App() {
             />
           ) : null}
 
-          {canLoadMoreOnMobile && mobileLoadMoreIndex < 0 ? (
-            <div className="mobile-load-more" ref={mobileLoadMoreRef} aria-hidden="true" />
-          ) : null}
+          {canLoadMoreOnMobile ? <div className="mobile-load-more" ref={mobileLoadMoreRef} aria-hidden="true" /> : null}
 
           {loadingMoreOnMobile ? <div className="mobile-loading-more">{t.loadingMore}</div> : null}
+
+          {!showWishlist && loadMoreFailed ? (
+            <div className="mobile-load-more-failed" role="alert">
+              <span>{t.loadMoreFailed}</span>
+              <button className="retry-button" type="button" onClick={retrySearch}>{t.tryAgain}</button>
+            </div>
+          ) : null}
 
           {hasSearched && !state.loading && (showWishlist || !state.error) && visibleBookCount === 0 ? (
             <div className="empty">
